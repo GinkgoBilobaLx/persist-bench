@@ -1,0 +1,8 @@
+.env
+*api*.txt
+config.json
+config.*.local.json
+runs/
+__pycache__/
+*.pyc
+.venv/

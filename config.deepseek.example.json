@@ -1,0 +1,8 @@
+{
+  "base_url": "https://api.deepseek.com",
+  "model": "deepseek-flash",
+  "api_key_env": "DEEPSEEK_API_KEY",
+  "max_calls": 3,
+  "max_tokens": 2048,
+  "timeout_seconds": 120
+}
