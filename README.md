@@ -95,3 +95,44 @@ python -m unittest -v
 ## 2026-11-28 实测（已停止）
 
 从公开 HF 固定 commit `1018756bbb2ac48905d43ab6d3e31767320f8cbc` 下载首个 case 的 5 条轨迹中心图，最多请求其中 3 张。DeepSeek 共发出 **3 次** 请求：2 次返回 `[不支持]`，1 次在推理阶段耗尽当时的 512 token 限制，保存为 `incomplete_response`，没有重试。累计 usage 为 6,894 token；另 2 张是 pending，不计阴性。重跑同一目录验证未新增调用。新版 DeepSeek 示例上限改为 2,048 token，未再次付费验证。阳性 OCR、阴性、错误和 GPS 导出通过离线测试，不将这 3 次样本解释为模型准确率。
+
+## 阳性旧图回捞 → 变更后新图搜索
+
+`retrieve.py` 已将两步串联，不需要手工改装 zip 或 anchors 文件：
+
+```bash
+# 读取已有筛查账本，回捞阳性旧图，然后搜索新图；不再调用 GPT/DeepSeek。
+python retrieve.py --review-output runs/demo --output runs/postchange --max-events 1
+
+# 可选：在一次命令中先执行有预算限制的 review，再接回捞和新图搜索。
+python retrieve.py --run-review --config config.json \
+  --review-output runs/demo --output runs/postchange --max-events 1
+```
+
+搜索使用 Mapillary 凭据：优先 `MAPILLARY_TOKEN` 环境变量，否则读取脚本目录的私有 `.mapillary-token`，也可用 `--mapillary-token-file /path/to/token`。当前服务器已复用原采集程序的凭据配置好私有文件；该文件不提交 Git。其他服务器需自行提供 Mapillary token；GPT/DeepSeek 的密钥不能代替它。安装更新后的 requirements。
+
+回捞规则：
+
+1. 从 `review.sqlite` 读取真实记录，只接受 `status=ok`、`positive=1`，并再次解析 `[支持][...]`；不根据人工可编辑 CSV 猜测阳性。
+2. 验证 HF repo/commit、事件和 image ID 对应的 UID，原样提示词、POI name、请求图像 SHA-256。阳性来自 −2 帧，就回捞那张 −2 帧，**不替换成中心帧或相邻图片**。
+3. 保留所有选中事件的阳性旧图、OCR 和原拍摄 GPS。本地图片缺失时，从原固定 HF commit 的 tar member 找回；内容哈希必须与送入 API 的图像完全一致，否则报错。
+4. 每事件仅搜索一轮、选一个新轨迹。一个事件有多个阳性时，新图搜索的主锚点确定性选择：优先偏移量最接近中心的一张，再按 UID 排序；其余阳性也全部保存于 `all_positive_anchors`，不会丢失。`--max-events` 默认 1，可显式扩大。
+5. 在主阳性旧图的**相机 GPS** 周围 100 m 检索，按距离、拍摄时间、ID 排序，选择能提供完整窗口的最近合格新图，保存前后各 5 帧。整段 11 帧必须严格晚于变更时间，且每帧都是 `perspective`、`is_pano=false`。不加 heading 筛选，不做新图 OCR/视觉筛选，不保证拍摄方向或物理店铺变化已经对齐。
+6. 已保存的事件窗口核对锚点及图片哈希后复用。失败单独记录；再次运行可重做未完成事件。远程网络请求无自动重试。
+
+输出在 `runs/postchange/`：`old_anchors.jsonl`、`old_image_identity_checks.json`、阳性旧图、`manifest.jsonl`、新图 11 帧、`pairs.csv` / `pairs.jsonl`、`review.html`、`progress.json`、`failures.json`。每个新帧可反查事件、旧图 ID、旧图哈希、原拍摄 GPS、OCR、变更时间及新图 GPS。
+
+只导出阳性旧图、不搜索新图：
+
+```bash
+python retrieve.py --review-output runs/demo --output runs/anchors --anchors-only
+```
+
+独立核查“送给 API 的那张旧图是否能从 HF 原样找回”（对所有已尝试图片核查，阴性也可用于验证索引；不将其变成阳性）：
+
+```bash
+python retrieve.py --review-output runs/demo --output runs/identity \
+  --verify-reviewed --force-remote
+```
+
+本次验证：实际送入 DeepSeek 的 3 张图，均从固定 HF tar 重新获取并通过原请求 SHA-256 对比，**3/3 一致**。本次 DeepSeek 小样没有阳性，因此阳性分支使用离线支持响应做协议测试，未把阴性修改成生产阳性。另用此前 550 条任务中已有的历史阳性锚点，对新图搜索做独立实网冒烟：100 个合格中心候选，成功取回 11 帧，0 个选择错误。新增测试覆盖非中心阳性原图回捞、缺失旧缓存远程恢复、图像/店名篡改拒绝、阴性排除、严格时间与相机过滤、最近点排序及新窗口导出；共 12 项测试通过。未新增付费模型请求。

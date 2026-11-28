@@ -6,3 +6,5 @@ runs/
 __pycache__/
 *.pyc
 .venv/
+
+.mapillary-token
